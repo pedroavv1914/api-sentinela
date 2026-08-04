@@ -40,6 +40,14 @@ describe('classifyIp', () => {
     expect(classifyIp('')).toBe('invalido');
   });
 
+  it.each(['010.0.0.1', '0177.0.0.1', '2130706433', '127.1', '0x7f.0.0.1'])(
+    'recusa notação IPv4 não canônica: %s',
+    (ip) => {
+      expect(classifyIp(ip)).toBe('invalido');
+      expect(isPublicIp(ip)).toBe(false);
+    },
+  );
+
   it('aceita ipv4 público mapeado em ipv6', () => {
     expect(classifyIp('::ffff:8.8.8.8')).toBe('publico');
   });

@@ -10,6 +10,13 @@ export type IpClass = 'publico' | 'bloqueado' | 'invalido';
 export function classifyIp(ip: string): IpClass {
   if (!ipaddr.isValid(ip)) return 'invalido';
 
+  // IPv4 só é aceito em notação decimal de quatro partes. Octal, hexadecimal e
+  // inteiro longo são lidos de forma diferente por cada parser — vetor clássico
+  // de diferencial em SSRF. Fail-closed.
+  if (ipaddr.IPv4.isValid(ip) && !ipaddr.IPv4.isValidFourPartDecimal(ip)) {
+    return 'invalido';
+  }
+
   const addr = ipaddr.parse(ip);
 
   if (addr.kind() === 'ipv6') {
