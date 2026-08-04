@@ -545,6 +545,18 @@ git commit -m "feat(net): lookup de DNS que só devolve endereço público"
 > colchetes. O `guarded-lookup` deve remover os colchetes **de propósito** e
 > classificar o endereço de dentro, para que o bloqueio seja por decisão e não
 > por coincidência. Decidir na Task 3.
+>
+> **RESOLVIDO na Task 3 (2026-08-04).** `createGuardedLookup` normaliza o
+> hostname com `semColchetes()` antes de chamar o resolver, então `'[::1]'` vira
+> `'::1'`, é resolvido, é classificado por `isPublicIp` e é recusado com
+> `CollectorError('bloqueado', …)`. Antes o caminho era outro: o hostname com
+> colchetes ia inteiro para o `dns.lookup`, que falhava, e o erro saía como
+> `'rede'` — fechado, mas pelo motivo errado e sem passar pelo classificador.
+> Coberto por `bloqueia literal IPv6 entre colchetes classificando o endereço de
+> dentro`, que fixa tanto o código `'bloqueado'` quanto o fato de o resolver
+> receber `'::1'`. Literal IPv6 público (`[2001:4860:4860::8888]`) segue
+> funcionando — a normalização não bloqueia, só entrega o endereço ao
+> classificador.
 
 - [ ] **Step 1: Escrever o teste falhando**
 
