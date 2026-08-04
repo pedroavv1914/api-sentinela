@@ -249,7 +249,38 @@ git commit -m "feat(net): classificador de IP com bloqueio de faixas internas"
 
 **Interfaces:**
 - Consumes: nada
-- Produces: `CollectorError` (classe) com `code: CollectorErrorCode` e `detalheInterno: string`; constante `MENSAGEM_PUBLICA`; tipo `CollectorErrorCode = 'bloqueado' | 'timeout' | 'rede' | 'muito_grande' | 'url_invalida'`
+- Produces: `CollectorError` (classe) com `code: CollectorErrorCode` e `detalheInterno: string`; constante `MENSAGEM_PUBLICA`; tipo `CollectorErrorCode = 'bloqueado' | 'timeout' | 'rede' | 'muito_grande' | 'url_invalida'`; método `toJSON(): { code: CollectorErrorCode; message: string }` (ver emenda)
+
+> **EMENDA (2026-08-04) — `toJSON()` e teste de serialização: implementado**
+>
+> Revisão pós-implementação encontrou que o teste `não expõe o detalhe interno na
+> serialização padrão` não exercia o que o nome afirma: ele serializava
+> `erro.message`, repetindo a asserção do teste anterior. Nada no arquivo tocava
+> a serialização do erro.
+>
+> **Medido antes de corrigir:** `super(message)` deixa `message` e `stack`
+> não-enumeráveis, mas `this.detalheInterno = ...` cria propriedade **própria e
+> enumerável**. O resultado real:
+>
+> ```
+> JSON.stringify(erro) = {"code":"rede","detalheInterno":"ECONNREFUSED em 192.168.0.5:443","name":"CollectorError"}
+> Object.keys(erro)    = ['code', 'detalheInterno', 'name']
+> ```
+>
+> Ou seja, qualquer `JSON.stringify(err)` em logger estruturado ou handler de
+> erro de API despeja o detalhe interno inteiro — e a partir da Task 3 esse
+> detalhe carrega hostname, IPs vistos no DNS e mensagem de resolução. Colide
+> direto com a regra "credencial de terceiro nunca em log, mensagem de erro ou
+> retorno de API".
+>
+> Correção aplicada: `toJSON()` explícito na classe, devolvendo apenas `code` e
+> `message`. Escolhido em vez de `Object.defineProperty(..., enumerable: false)`
+> porque declara a intenção no tipo em vez de depender de sutileza de
+> enumerabilidade, e mantém `detalheInterno` legível para quem acessa o campo de
+> propósito. O teste passou a serializar o erro inteiro (`JSON.stringify(erro)`,
+> `{ erro }` e `[erro]`), e uma asserção nova fixa o texto literal de
+> `MENSAGEM_PUBLICA` — antes nenhuma asserção o fixava, e trocar a constante
+> mantinha a suíte verde.
 
 - [ ] **Step 1: Escrever o teste falhando**
 

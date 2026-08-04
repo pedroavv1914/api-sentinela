@@ -10,6 +10,10 @@ describe('CollectorError', () => {
     expect(mensagens[0]).toBe(MENSAGEM_PUBLICA);
   });
 
+  it('fixa o texto exato da mensagem pública', () => {
+    expect(MENSAGEM_PUBLICA).toBe('não foi possível acessar o destino');
+  });
+
   it('preserva o detalhe interno separado da mensagem pública', () => {
     const erro = new CollectorError('bloqueado', 'IP 10.0.0.1 fora da faixa permitida');
     expect(erro.detalheInterno).toContain('10.0.0.1');
@@ -19,5 +23,16 @@ describe('CollectorError', () => {
   it('não expõe o detalhe interno na serialização padrão', () => {
     const erro = new CollectorError('rede', 'ECONNREFUSED em 192.168.0.5:443');
     expect(JSON.stringify({ erro: erro.message })).not.toContain('192.168');
+    // O erro inteiro, e não só a mensagem: é assim que um logger estruturado
+    // ou um handler de erro de API o serializa.
+    expect(JSON.stringify(erro)).not.toContain('192.168');
+    expect(JSON.stringify({ erro })).not.toContain('192.168');
+    expect(JSON.stringify([erro])).not.toContain('192.168');
+  });
+
+  it('mantém o detalhe interno acessível a quem lê o campo de propósito', () => {
+    const erro = new CollectorError('rede', 'ECONNREFUSED em 192.168.0.5:443');
+    expect(erro.detalheInterno).toBe('ECONNREFUSED em 192.168.0.5:443');
+    expect(erro.code).toBe('rede');
   });
 });

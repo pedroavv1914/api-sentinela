@@ -21,4 +21,14 @@ export class CollectorError extends Error {
     this.code = code;
     this.detalheInterno = detalheInterno;
   }
+
+  /**
+   * `detalheInterno` é propriedade própria enumerável, então sem isto um
+   * `JSON.stringify(erro)` em logger estruturado ou handler de erro de API
+   * despejaria hostname, IP interno e o que mais o detalhe carregar.
+   * A serialização carrega apenas o que já é público.
+   */
+  toJSON(): { code: CollectorErrorCode; message: string } {
+    return { code: this.code, message: this.message };
+  }
 }
