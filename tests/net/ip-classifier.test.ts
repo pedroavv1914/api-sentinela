@@ -8,6 +8,14 @@ describe('classifyIp', () => {
   });
 
   it.each([
+    ['ipv4 público', '8.8.8.8'],
+    ['ipv6 público', '2001:4860:4860::8888'],
+    ['ipv4 público mapeado em ipv6', '::ffff:8.8.8.8'],
+  ])('isPublicIp devolve true para %s', (_nome, ip) => {
+    expect(isPublicIp(ip)).toBe(true);
+  });
+
+  it.each([
     ['loopback v4', '127.0.0.1'],
     ['loopback v6', '::1'],
     ['privado 10/8', '10.0.0.1'],
