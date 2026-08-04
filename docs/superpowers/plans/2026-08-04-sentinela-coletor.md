@@ -474,6 +474,47 @@ git commit -m "feat(net): lookup de DNS que só devolve endereço público"
   - `interface SafeFetchConfig { lookup: LookupFunction; protocolosPermitidos?: string[]; timeoutConexaoMs?: number; timeoutTotalMs?: number; maxBytes?: number; maxRedirects?: number }`
   - `const HEADERS_PERSISTIDOS: string[]`
 
+> **EMENDA (2026-08-04) — validação de hostname: EM ABERTO, não implementar ainda**
+>
+> Proposta original: recusar hostname numérico não canônico logo após o parse da
+> URL, porque a proteção do `classifyIp` só vale para quem o chama, e a string do
+> hostname vai direto para o resolver.
+>
+> ```ts
+> const ultimoRotulo = url.hostname.split('.').pop() ?? '';
+> if (/^(\d+|0x[0-9a-f]+)$/i.test(ultimoRotulo) && net.isIP(url.hostname) === 0) {
+>   throw new CollectorError('url_invalida', `hostname numérico não canônico: ${url.hostname}`);
+> }
+> ```
+>
+> **Medido antes de escrever: esse check é código morto.** O parser WHATWG do
+> `new URL()` tem parser de IPv4 próprio e canonicaliza o host antes de qualquer
+> código nosso rodar:
+>
+> | entrada | `url.hostname` | `net.isIP` |
+> |---|---|---|
+> | `http://010.0.0.1/x` | `8.0.0.1` | 4 |
+> | `http://0177.0.0.1/x` | `127.0.0.1` | 4 |
+> | `http://2130706433/x` | `127.0.0.1` | 4 |
+> | `http://127.1/x` | `127.0.0.1` | 4 |
+> | `http://0x7f.0.0.1/x` | `127.0.0.1` | 4 |
+> | `http://0x7f000001/x` | `127.0.0.1` | 4 |
+> | `http://1.2.3/x` | `1.2.0.3` | 4 |
+>
+> `net.isIP(url.hostname) === 0` é falso em todas — a condição nunca dispara. A
+> notação disfarçada já é eliminada pelo próprio `new URL()`, e o que sobra é IP
+> canônico, que segue para o `lookup` e é classificado lá. A defesa real contra
+> diferencial de parser é o pin de IP (ver nota de arquitetura abaixo), não um
+> check de string.
+>
+> **Item residual, esse sim real, para a Task 3:** em literal IPv6 o
+> `url.hostname` vem **com colchetes** — `new URL('http://[::1]/x').hostname` é
+> `'[::1]'`, e `net.isIP('[::1]')` é `0`. Hoje isso falha fechado por acidente:
+> `classifyIp('[::1]')` devolve `invalido` porque `ipaddr.isValid` rejeita os
+> colchetes. O `guarded-lookup` deve remover os colchetes **de propósito** e
+> classificar o endereço de dentro, para que o bloqueio seja por decisão e não
+> por coincidência. Decidir na Task 3.
+
 - [ ] **Step 1: Escrever o teste falhando**
 
 `tests/net/safe-fetch.test.ts`:
