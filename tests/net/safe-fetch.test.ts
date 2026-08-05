@@ -44,7 +44,11 @@ beforeAll(async () => {
     res.end();
   });
   await new Promise<void>((r) => servidor.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}`;
+  // Hostname, não `127.0.0.1`: a Task 6 passou a validar host em IP literal
+  // contra o classificador, e loopback literal é recusado na entrada, antes de
+  // qualquer conexão. O lookup sem política fixa este nome em 127.0.0.1, então o
+  // transporte segue exercido do mesmo jeito e nenhuma asserção muda.
+  base = `http://alvo.exemplo.com:${(servidor.address() as AddressInfo).port}`;
 });
 
 afterAll(async () => {
@@ -85,7 +89,7 @@ describe('safeFetch — núcleo', () => {
   });
 
   it('envia o hostname no header Host mesmo conectando pelo IP', async () => {
-    // Com `base` (host = 127.0.0.1) este teste não dizia nada: o Host esperado
+    // Com um `base` em IP literal este teste não dizia nada: o Host esperado
     // era o próprio IP. Aqui o host da URL é um nome, o lookup fixa 127.0.0.1, e
     // o servidor local só responde se a conexão foi para o IP fixado — então uma
     // asserção prova as duas metades do contrato.

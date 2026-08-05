@@ -1209,6 +1209,72 @@ git commit -m "feat(net): corte de corpo no teto de bytes com encerramento de co
 > escrito. Depende da decisão sobre validar `url.hostname` quando já é IP literal
 > (ver emenda em aberto na Task 4).
 
+> **EMENDA (2026-08-05) — validação de IP literal: DECIDIDO A FAVOR, implementado**
+>
+> Fecha o item que a Task 4 deixou **EM ABERTO**. Decidido implementar a validação
+> de `url.hostname` contra `isPublicIp` quando `net.isIP()` já reconhece um IP,
+> porque sem ela a política de endereço simplesmente não existe para destino em IP
+> literal — `safeFetch({ url: 'https://169.254.169.254/latest/meta-data/' })`
+> conecta no serviço de metadados da nuvem sem consultar o classificador. Sem essa
+> decisão o teste `bloqueia redirect para endereço interno` desta task não tem como
+> passar.
+>
+> O bloco vive **dentro de `executarUmSalto`**, não no laço: é o que faz a
+> checagem valer em todo salto de redirect e não só no primeiro. Literal IPv6 tem
+> os colchetes removidos antes de classificar, mesmo tratamento que a Task 3 dá no
+> `guarded-lookup`.
+>
+> **Consequência medida nas Tasks 4 e 5, e é preciso saber disto antes de rodar a
+> suíte:** os dois arquivos montavam `base = http://127.0.0.1:${porta}`, e
+> loopback em IP literal passa a ser recusado na entrada. Resultado: **11 testes
+> falhando** (5 em `safe-fetch.test.ts`, 6 em `safe-fetch-limites.test.ts`), todos
+> com `code: 'bloqueado'` antes de qualquer conexão. Não era regressão de
+> comportamento — era a base do teste virando destino proibido.
+>
+> Corrigido trocando a base por `http://alvo.exemplo.com:${porta}`, com o
+> `lookupSemPolitica` que os dois arquivos já tinham fixando o nome em
+> `127.0.0.1`. **Nenhuma asserção foi alterada**, só o endereço da base; o
+> transporte segue exercido igual. É o mesmo padrão que o teste `envia o hostname
+> no header Host` da Task 4 já usava.
+>
+> O ramo `else` do bloco (hostname com último rótulo numérico → `url_invalida`) é
+> inalcançável pelo motivo que a Task 4 mediu: `new URL()` canonicaliza host
+> numérico antes de qualquer código nosso, então quem chega ali já é IP e cai no
+> ramo de cima. Fica como rede de segurança declarada, sem teste — não há entrada
+> que o alcance.
+
+> **EMENDA (2026-08-05) — dois defeitos no código do Step 3: corrigidos**
+>
+> O Step 3 como escrito abaixo **não compila e vaza credencial**. Ler antes de
+> aplicar literal.
+>
+> 1. `resultado.headers['location'] ?? resultado.headersRedirect?.location` —
+>    `headersRedirect` não existe em `SafeFetchResult` e nunca existiu em task
+>    nenhuma. `npm run typecheck` quebra com `TS2339`. O fallback é supérfluo: o
+>    Step 3 já acrescenta `'location'` a `HEADERS_PERSISTIDOS`, que é justamente o
+>    que faz o header chegar ao laço. Ficou só `resultado.headers['location']`.
+>
+> 2. `hostAnterior` começa `null` e só é atribuído **depois** do teste de troca de
+>    host. No primeiro salto `hostAnterior !== null` é falso, então a filtragem não
+>    roda e **o primeiro redirect cross-host leva o `Authorization` junto** — o
+>    vazamento exato que o comentário logo acima diz impedir, e uma violação direta
+>    da regra "credencial de terceiro nunca em log, mensagem de erro ou retorno de
+>    API". Como o caso comum é redirect same-host, o defeito só apareceria contra
+>    um destino que redireciona para fora.
+>
+>    A variável saiu inteira. A comparação passou a ser contra o host de **agora**:
+>    `proxima.host !== new URL(urlAtual).host`. Não existe "salto anterior" a
+>    considerar — o que importa é se este pulo troca de host.
+>
+> **EM ABERTO — o teste desta correção não existe.** O teste `não repassa header
+> de autorização em troca de host` do Step 1 **não exerce troca de host**: o
+> `location` de `/para-ok` aponta para `${base}/ok`, mesmo host e mesma porta, e a
+> única asserção é `statusCode === 200` — que vale com ou sem a filtragem. O ramo
+> de queda da credencial não é coberto por asserção nenhuma, e a correção do item 2
+> foi feita por leitura, não por teste vermelho. Prender de verdade exige um
+> segundo servidor em outra porta e o eco do `authorization` recebido lá. Fora do
+> escopo escrito desta task; decidir antes da Task 9.
+
 - [ ] **Step 1: Escrever o teste falhando**
 
 `tests/net/safe-fetch-redirect.test.ts`:

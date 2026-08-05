@@ -59,7 +59,11 @@ beforeAll(async () => {
     res.end();
   });
   await new Promise<void>((r) => servidor.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${(servidor.address() as AddressInfo).port}`;
+  // Hostname, não `127.0.0.1`: a Task 6 passou a validar host em IP literal
+  // contra o classificador, e loopback literal é recusado na entrada, antes de
+  // qualquer conexão. O lookup sem política fixa este nome em 127.0.0.1, então o
+  // transporte segue exercido do mesmo jeito e nenhuma asserção muda.
+  base = `http://alvo.exemplo.com:${(servidor.address() as AddressInfo).port}`;
 });
 
 afterAll(async () => {

@@ -1,7 +1,11 @@
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import type { LookupFunction } from 'node:net';
 import { CollectorError } from './errors.js';
+import { isPublicIp } from './ip-classifier.js';
+
+const STATUS_REDIRECT = new Set([301, 302, 303, 307, 308]);
 
 export const HEADERS_PERSISTIDOS = [
   'content-type',
@@ -12,6 +16,7 @@ export const HEADERS_PERSISTIDOS = [
   'x-ratelimit-limit',
   'x-ratelimit-remaining',
   'retry-after',
+  'location',
 ] as const;
 
 export interface SafeFetchInput {
@@ -46,7 +51,7 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
   const timeoutTotalMs = config.timeoutTotalMs ?? 15_000;
   const maxBytes = config.maxBytes ?? 2_097_152;
 
-  return async function safeFetch(input: SafeFetchInput): Promise<SafeFetchResult> {
+  async function executarUmSalto(input: SafeFetchInput): Promise<SafeFetchResult> {
     let url: URL;
     try {
       url = new URL(input.url);
@@ -56,6 +61,23 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
 
     if (!protocolos.includes(url.protocol)) {
       throw new CollectorError('bloqueado', `protocolo ${url.protocol} não permitido`);
+    }
+
+    // Host em IP literal não passa pelo `lookup` nenhuma vez (medido: 0 chamadas),
+    // então sem esta checagem a política de endereço simplesmente não se aplica a
+    // esses destinos e `https://169.254.169.254/…` conectaria no serviço de
+    // metadados da nuvem. Fica aqui dentro, e não no laço, para valer em todo
+    // salto de redirect e não só no primeiro.
+    const literal = url.hostname.replace(/^\[|\]$/g, '');
+    if (net.isIP(literal) !== 0) {
+      if (!isPublicIp(literal)) {
+        throw new CollectorError('bloqueado', `IP literal não permitido: ${literal}`);
+      }
+    } else {
+      const ultimoRotulo = literal.split('.').pop() ?? '';
+      if (/^(\d+|0x[0-9a-f]+)$/i.test(ultimoRotulo)) {
+        throw new CollectorError('url_invalida', `hostname numérico não canônico: ${literal}`);
+      }
     }
 
     const transporte = url.protocol === 'https:' ? https : http;
@@ -160,6 +182,40 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
 
       req.end();
     });
+  }
+
+  return async function safeFetch(input: SafeFetchInput): Promise<SafeFetchResult> {
+    const maxRedirects = config.maxRedirects ?? 3;
+    let urlAtual = input.url;
+    let headersAtuais = input.headers ?? {};
+
+    for (let salto = 0; salto <= maxRedirects; salto += 1) {
+      const resultado = await executarUmSalto({ ...input, url: urlAtual, headers: headersAtuais });
+
+      if (!STATUS_REDIRECT.has(resultado.statusCode)) return resultado;
+
+      const destino = resultado.headers['location'];
+      if (!destino) return resultado;
+
+      let proxima: URL;
+      try {
+        proxima = new URL(destino, urlAtual);
+      } catch {
+        throw new CollectorError('url_invalida', `location não parseável: ${destino}`);
+      }
+
+      // Troca de host derruba credencial — nunca vazar token para destino novo.
+      // Compara o host do salto que vem contra o host de AGORA: comparar contra o
+      // host do salto anterior deixaria o primeiro pulo cross-host levar o token.
+      if (proxima.host !== new URL(urlAtual).host) {
+        headersAtuais = Object.fromEntries(
+          Object.entries(headersAtuais).filter(([k]) => k.toLowerCase() !== 'authorization'),
+        );
+      }
+      urlAtual = proxima.toString();
+    }
+
+    throw new CollectorError('bloqueado', `excedeu ${maxRedirects} redirecionamentos`);
   };
 }
 
