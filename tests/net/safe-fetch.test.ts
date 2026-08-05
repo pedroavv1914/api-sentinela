@@ -16,12 +16,23 @@ const lookupSemPolitica = (endereco: string) =>
 
 let servidor: http.Server;
 let base: string;
+// O método chega ao servidor? Sem isto nada na suíte prova que `metodo` sai do
+// input e entra na requisição — uma implementação que manda sempre GET passava.
+let metodoRecebido: string | null = null;
 
 beforeAll(async () => {
   servidor = http.createServer((req, res) => {
+    metodoRecebido = req.method ?? null;
     if (req.url === '/ok') {
       res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'a=b' });
       res.end(JSON.stringify({ id: 1 }));
+      return;
+    }
+    if (req.url === '/demora') {
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      }, 80);
       return;
     }
     if (req.url === '/eco-host') {
@@ -49,13 +60,22 @@ const fetchDeTeste = createSafeFetch({
 });
 
 describe('safeFetch — núcleo', () => {
-  it('devolve status, latência, tamanho e corpo', async () => {
+  it('devolve status, tamanho e corpo', async () => {
+    metodoRecebido = null;
     const r = await fetchDeTeste({ url: `${base}/ok`, metodo: 'GET' });
     expect(r.statusCode).toBe(200);
     expect(r.body).toBe('{"id":1}');
     expect(r.tamanhoBytes).toBe(8);
-    expect(r.latenciaMs).toBeGreaterThanOrEqual(0);
     expect(r.truncado).toBe(false);
+    expect(metodoRecebido).toBe('GET');
+  });
+
+  it('mede a latência real da resposta', async () => {
+    // `toBeGreaterThanOrEqual(0)` não testava nada: `latenciaMs: 0` fixo passava.
+    // Contra um servidor que demora 80ms o número tem que refletir a espera.
+    const r = await fetchDeTeste({ url: `${base}/demora`, metodo: 'GET' });
+    expect(r.latenciaMs).toBeGreaterThanOrEqual(70);
+    expect(r.latenciaMs).toBeLessThan(5_000);
   });
 
   it('persiste apenas headers da allowlist', async () => {
@@ -65,8 +85,13 @@ describe('safeFetch — núcleo', () => {
   });
 
   it('envia o hostname no header Host mesmo conectando pelo IP', async () => {
-    const r = await fetchDeTeste({ url: `${base}/eco-host`, metodo: 'GET' });
-    expect(JSON.parse(r.body!).host).toContain('127.0.0.1');
+    // Com `base` (host = 127.0.0.1) este teste não dizia nada: o Host esperado
+    // era o próprio IP. Aqui o host da URL é um nome, o lookup fixa 127.0.0.1, e
+    // o servidor local só responde se a conexão foi para o IP fixado — então uma
+    // asserção prova as duas metades do contrato.
+    const porta = (servidor.address() as AddressInfo).port;
+    const r = await fetchDeTeste({ url: `http://alvo.exemplo.com:${porta}/eco-host`, metodo: 'GET' });
+    expect(JSON.parse(r.body!).host).toBe(`alvo.exemplo.com:${porta}`);
   });
 
   it('repassa headers de requisição informados', async () => {
@@ -78,9 +103,11 @@ describe('safeFetch — núcleo', () => {
     expect(JSON.parse(r.body!).auth).toBe('Bearer x');
   });
 
-  it('não devolve corpo em HEAD', async () => {
+  it('não devolve corpo em HEAD, e manda HEAD de verdade na requisição', async () => {
+    metodoRecebido = null;
     const r = await fetchDeTeste({ url: `${base}/ok`, metodo: 'HEAD' });
     expect(r.body).toBeNull();
+    expect(metodoRecebido).toBe('HEAD');
   });
 
   it('recusa http quando só https é permitido', async () => {
