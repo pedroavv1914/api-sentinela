@@ -89,18 +89,11 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
           const pedacos: Buffer[] = [];
           let bytes = 0;
           let truncado = false;
-
-          res.on('data', (pedaco: Buffer) => {
-            bytes += pedaco.length;
-            if (bytes > maxBytes) {
-              truncado = true;
-              res.destroy();
-              return;
-            }
-            if (input.metodo === 'GET') pedacos.push(pedaco);
-          });
+          let finalizado = false;
 
           const finalizar = () => {
+            if (finalizado) return;
+            finalizado = true;
             clearTimeout(temporizadorTotal);
             resolve({
               statusCode: res.statusCode ?? 0,
@@ -112,7 +105,24 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
             });
           };
 
+          res.on('data', (pedaco: Buffer) => {
+            bytes += pedaco.length;
+            if (bytes > maxBytes) {
+              truncado = true;
+              res.destroy();
+              finalizar();
+              return;
+            }
+            if (input.metodo === 'GET') pedacos.push(pedaco);
+          });
+
           res.on('end', finalizar);
+          // `close` só finaliza no corte proposital. Incondicional, uma conexão
+          // que cai no meio do corpo resolveria com corpo parcial e
+          // `truncado: false` — observação que parece legítima e faz o detector
+          // acusar campo sumido sem nada ter mudado na API. A idempotência do
+          // corte é da flag `finalizado`, não daqui. Erro de resposta não
+          // finaliza: quem rejeita é o `req.on('error')`.
           res.on('close', () => {
             if (truncado) finalizar();
           });
