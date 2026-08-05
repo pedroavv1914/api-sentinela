@@ -556,7 +556,10 @@ git commit -m "feat(net): lookup de DNS que só devolve endereço público"
 > dentro`, que fixa tanto o código `'bloqueado'` quanto o fato de o resolver
 > receber `'::1'`. Literal IPv6 público (`[2001:4860:4860::8888]`) segue
 > funcionando — a normalização não bloqueia, só entrega o endereço ao
-> classificador.
+> classificador — e isso é fixado por `aceita literal IPv6 público entre
+> colchetes`. Os dois testes são necessários: teste por mutação mostrou que, só
+> com o caso de bloqueio, uma implementação que remove os colchetes e recusa
+> **todo** literal IPv6 passa na suíte inteira.
 
 - [ ] **Step 1: Escrever o teste falhando**
 

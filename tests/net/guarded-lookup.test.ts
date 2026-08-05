@@ -59,4 +59,40 @@ describe('createGuardedLookup', () => {
     expect(erro).toBeInstanceOf(CollectorError);
     expect((erro as CollectorError).code).toBe('bloqueado');
   });
+
+  // Sem este teste, uma implementação que remove os colchetes e recusa *todo*
+  // literal IPv6 — inclusive público — passa em toda a suíte. O bloqueio tem de
+  // vir da classificação do endereço, não do formato em que ele foi escrito.
+  it('aceita literal IPv6 público entre colchetes', async () => {
+    const lookup = createGuardedLookup((hostname, cb) =>
+      cb(null, [{ address: hostname, family: 6 }]),
+    );
+    const resultado = await new Promise<string>((resolve, reject) => {
+      lookup('[2001:4860:4860::8888]', {}, (err, address) =>
+        err ? reject(err) : resolve(String(address)),
+      );
+    });
+    expect(resultado).toBe('2001:4860:4860::8888');
+  });
+
+  it('bloqueia quando a resolução não devolve endereço nenhum', async () => {
+    const lookup = createGuardedLookup(resolverFalso([]));
+    const erro = await new Promise<Error>((resolve) => {
+      lookup('sem-registro.exemplo.com', {}, (err) => resolve(err as Error));
+    });
+    expect(erro).toBeInstanceOf(CollectorError);
+    expect((erro as CollectorError).code).toBe('bloqueado');
+  });
+
+  // O resolver default (dns.lookup) é o que roda em produção e não era exercido
+  // por nenhum teste — todos injetavam resolver falso. 'localhost' resolve pelo
+  // arquivo de hosts, sem rede, e cai em faixa interna nas duas famílias.
+  it('usa dns.lookup quando nenhum resolver é injetado', async () => {
+    const lookup = createGuardedLookup();
+    const erro = await new Promise<Error>((resolve) => {
+      lookup('localhost', {}, (err) => resolve(err as Error));
+    });
+    expect(erro).toBeInstanceOf(CollectorError);
+    expect((erro as CollectorError).code).toBe('bloqueado');
+  });
 });
