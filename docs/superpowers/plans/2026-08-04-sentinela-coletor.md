@@ -561,6 +561,82 @@ git commit -m "feat(net): lookup de DNS que só devolve endereço público"
 > com o caso de bloqueio, uma implementação que remove os colchetes e recusa
 > **todo** literal IPv6 passa na suíte inteira.
 
+> **EMENDA (2026-08-04) — testes de transporte desviam da política: aplicado**
+>
+> Dois erros no código de teste desta task, corrigidos na implementação:
+>
+> 1. O teste `resolve o DNS uma única vez por requisição (sem rebinding)` envolvia
+>    o resolver contador em `createGuardedLookup` e devolvia `127.0.0.1` na
+>    primeira chamada. Não podia passar: `ipaddr.parse('127.0.0.1').range()` é
+>    `'loopback'`, então a Task 1 classifica como bloqueado, o guarded lookup
+>    recusa na primeira chamada e o teste recebia a mensagem pública em vez de
+>    `200`. Passou a usar lookup cru com contador.
+> 2. `((h, o, cb) => …) as never` não dá tipo contextual aos parâmetros — `never`
+>    não é tipo de função. Resultado: `TS7006` nos três parâmetros e
+>    `npm run typecheck` vermelho. Parâmetros passaram a ser anotados, como a
+>    Task 6 já fazia.
+>
+> **A tensão é estrutural, não pontual, e vale para as Tasks 5 e 6.** O servidor
+> de teste vive em loopback, e loopback é exatamente o que a política de produção
+> bloqueia. Todo teste de integração deste projeto precisa desviar do
+> classificador para alcançar o servidor local — e desvio que vira hábito
+> desativa a política sem ninguém notar. A defesa é tornar o desvio visível:
+> helper com nome que acusa (`lookupSemPolitica`, não `lookupCru`) e aviso no
+> topo de cada arquivo de teste que usa o desvio:
+>
+> ```ts
+> // ATENÇÃO: os lookups deste arquivo desviam da política de endereço para
+> // alcançar o servidor local (loopback é bloqueado em produção). Eles testam o
+> // TRANSPORTE do safeFetch, não a política. A política é testada em
+> // ip-classifier.test.ts e guarded-lookup.test.ts, sempre com o lookup real.
+> ```
+>
+> Como o lookup cru cobre só metade do mecanismo (que `safeFetch` resolve uma
+> vez), foi adicionado `não reconsulta o DNS mesmo com resolver que alterna
+> público→interno`, que roda o alternante através do `createGuardedLookup` real
+> com endereços públicos de verdade e fixa `chamadas === 1`. A conexão para
+> `8.8.8.8:porta` falha, e é isso que se quer: o IP alternado nunca é usado.
+> Usa `timeoutConexaoMs: 300` para não segurar a suíte.
+
+> **EMENDA (2026-08-04) — contrato do `lookup` no Node 22: decisão pendente**
+>
+> Medido em Node 22.14: `net.connect` tem `autoSelectFamily: true` por default, e
+> nesse modo o Node chama o `lookup` com `{ hints: 0, all: true }` e espera
+> `cb(err, arrayDeEnderecos)`. O `createGuardedLookup` da Task 3 responde na forma
+> antiga, `cb(err, address, family)` — então o Node recebe `undefined` como
+> endereço e a requisição morre com `TypeError: Invalid IP address: undefined`,
+> mapeada para `CollectorError('rede', …)`.
+>
+> Consequência: `safeFetch` como escrito nesta task **só alcança URL com IP
+> literal no host** — todo destino com hostname falha. Falha fechado, mas o
+> coletor nunca coletaria nada. Nove dos dez testes desta task não pegaram isso
+> porque suas URLs usam `127.0.0.1` literal, caso em que o lookup não é chamado.
+>
+> Correção proposta (aplicada localmente, aguardando decisão): agente por
+> transporte com `autoSelectFamily: false`, que devolve o Node ao caminho de
+> endereço único e mantém a Task 3 intacta.
+>
+> ```ts
+> const agente =
+>   url.protocol === 'https:'
+>     ? new https.Agent({ autoSelectFamily: false })
+>     : new http.Agent({ autoSelectFamily: false });
+> ```
+>
+> Passar `autoSelectFamily: false` no literal de opções do `request` não é opção:
+> o campo não existe em `ClientRequestArgs` e o `typecheck` quebra com `TS2769`.
+> Desligar o default global com `net.setDefaultAutoSelectFamily(false)` foi
+> descartado por alterar o processo inteiro. Perder Happy Eyeballs é irrelevante
+> aqui — fixar **um** IP validado é justamente o objetivo do pin.
+>
+> **EM ABERTO, não implementar ainda — segundo item:** host em IP literal não
+> passa pelo `lookup` (medido: `lookup chamado 0 vezes`), então a política de
+> endereço não é aplicada a esses destinos. `safeFetch({ url:
+> 'https://169.254.169.254/latest/meta-data/' })` conecta no serviço de metadados
+> sem consultar o classificador. Corrigir exige validar `url.hostname` com
+> `isPublicIp` quando `net.isIP()` já reconhece um IP — mais um teste nesta task.
+> Fora do escopo escrito da Task 4; a Task 6 depende disso (ver nota lá).
+
 - [ ] **Step 1: Escrever o teste falhando**
 
 `tests/net/safe-fetch.test.ts`:
@@ -854,6 +930,10 @@ git commit -m "feat(net): safeFetch com pin de IP, timeouts e allowlist de heade
 - Consumes: `createSafeFetch` (Task 4)
 - Produces: nenhuma interface nova. Garante `truncado: true` e destruição do socket.
 
+> Vale aqui a emenda da Task 4 sobre desvio de política em teste: os lookups
+> deste arquivo alcançam o servidor local e portanto **não** exercem a política de
+> endereço. Usar `lookupSemPolitica` e repetir o aviso no topo do arquivo.
+
 - [ ] **Step 1: Escrever o teste falhando**
 
 `tests/net/safe-fetch-limites.test.ts`:
@@ -1008,6 +1088,16 @@ git commit -m "feat(net): corte de corpo no teto de bytes com encerramento de co
 **Interfaces:**
 - Consumes: `createSafeFetch` (Task 4)
 - Produces: comportamento de redirect dentro de `safeFetch`. Nenhuma assinatura nova. `maxRedirects` default 3.
+
+> Vale aqui a emenda da Task 4 sobre desvio de política em teste: usar
+> `lookupSemPolitica` e repetir o aviso no topo do arquivo.
+>
+> **Atenção adicional:** o teste `bloqueia redirect para endereço interno` aponta
+> o `location` para `http://169.254.169.254/…`, que é **IP literal** — e host em IP
+> literal não passa pelo `lookup` nenhuma vez (medido: `lookup chamado 0 vezes`).
+> O `lookupReal` do teste nunca dispara, então o teste não pode passar como está
+> escrito. Depende da decisão sobre validar `url.hostname` quando já é IP literal
+> (ver emenda em aberto na Task 4).
 
 - [ ] **Step 1: Escrever o teste falhando**
 
