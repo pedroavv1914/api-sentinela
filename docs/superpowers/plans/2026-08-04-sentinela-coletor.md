@@ -968,6 +968,82 @@ git commit -m "feat(net): safeFetch com pin de IP, timeouts e allowlist de heade
 > deste arquivo alcançam o servidor local e portanto **não** exercem a política de
 > endereço. Usar `lookupSemPolitica` e repetir o aviso no topo do arquivo.
 
+> **EMENDA (2026-08-04) — o Step 3 como escrito abaixo propaga um bug: corrigido**
+>
+> **A Task 6 monta em cima deste código. Ler antes de aplicar o Step 3 literal.**
+>
+> O Step 3 troca `res.on('close', () => { if (truncado) finalizar(); })` por
+> `res.on('close', finalizar)` incondicional e acrescenta
+> `res.on('error', finalizar)`. A intenção era idempotência do corte — mas quem
+> resolve idempotência é a flag `finalizado`; o `close` incondicional entrou de
+> carona e trouxe erro de semântica.
+>
+> Efeito: conexão que cai no meio do corpo passa a **resolver** com corpo parcial
+> e `truncado: false` — observação que parece legítima. Num monitor de contrato
+> isso é o pior desfecho possível: o shape amputado vira "campo obrigatório
+> sumiu" e o agente abre incidente sem nada ter mudado na API do cliente. Como o
+> `req.on('error')` normalmente ganha a corrida, apareceria em talvez uma coleta
+> em mil — intermitente, e caríssimo de diagnosticar com o sistema de pé.
+>
+> Aplicado: `close` volta a finalizar **só** quando `truncado`; a flag
+> `finalizado` fica; `res.on('error', finalizar)` **sai**. Erro de resposta
+> rejeita, nunca resolve.
+>
+> **Medido no Node 22.14, e contraria a suposição de que basta deixar a rejeição
+> com o `req.on('error')`:** num corte no meio do corpo o `req` emite só `'close'`
+> — nunca `'error'`. Quem carrega o `ECONNRESET` é o `res`:
+>
+> ```
+> [res] aborted  bytes = 200
+> [req] close
+> [res] error ECONNRESET bytes = 200
+> [res] close  bytes = 200
+> ```
+>
+> Sem handler no `res`, a promise **fica pendurada para sempre** — pior que
+> resolver parcial, porque nem o `temporizadorTotal` a resgata: `req.destroy()`
+> depois do `'close'` do `req` é no-op. Por isso `res.on('error', falhar)`, onde
+> `falhar` **rejeita**. `finalizado` e `falhar` subiram para o escopo do executor
+> da Promise, compartilhados pelas duas pontas — o desfecho é um só e `req` e
+> `res` erram em fases diferentes da mesma coleta. O `req.on('error')` virou
+> `req.on('error', falhar)`, mesma semântica de antes.
+>
+> Preso por `rejeita quando a conexão cai no meio do corpo` (rota
+> `/corta-no-meio`), que antes desta correção estourava o `testTimeout` de 20s em
+> vez de rejeitar.
+
+> **EMENDA (2026-08-04) — `ignora Content-Length mentiroso`: teste impossível, virou dois**
+>
+> O teste como escrito no Step 1 (`content-length: 5` com 300 KB no corpo,
+> esperando `tamanhoBytes === 300_000`) **não passa com nenhuma implementação**
+> sobre `http.request`. Medido no Node 22.14 com cliente cru, sem nada nosso no
+> meio:
+>
+> ```
+> [cliente] req error: HPE_INVALID_CONSTANT Parse Error: Expected HTTP/
+> [cliente] end, bytes = 5
+> ```
+>
+> O servidor põe os 300 KB no fio, mas quem define o enquadramento é o
+> `Content-Length`: o parser encerra o corpo em 5 bytes e lê o resto como
+> **resposta nova**. `tamanhoBytes` é 5, nunca 300 000. Não é servidor mentiroso
+> que nos engana — é violação de protocolo cortada antes de chegar em nós. Passar
+> exigiria abandonar o cliente HTTP e parsear socket cru.
+>
+> A propriedade que o teste queria prender é legítima, e virou **dois** testes,
+> porque são duas propriedades distintas:
+>
+> 1. `conta bytes que chegam, sem header em que confiar` — rota `/chunked`, sem
+>    `content-length`, 10 × 1 000 bytes. Cenário certo: não existe header em que
+>    confiar, então a contagem é a única fonte de verdade. Afirma também que
+>    `headers['content-length']` é `undefined`, senão o teste não prova de onde
+>    veio o número. Este número alimenta o detector — não pode ficar coberto só de
+>    forma indireta pelos testes de truncamento.
+> 2. `corpo mal enquadrado vira erro de rede` — mantém a rota
+>    `/mente-content-length` e afirma `code: 'rede'`. Falha fechada aqui é
+>    requisito, não detalhe: resposta violando protocolo entrando como observação
+>    normal faria o shape amputado virar "campo sumiu".
+
 - [ ] **Step 1: Escrever o teste falhando**
 
 `tests/net/safe-fetch-limites.test.ts`:

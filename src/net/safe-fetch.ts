@@ -71,6 +71,21 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
     const inicio = Date.now();
 
     return await new Promise<SafeFetchResult>((resolve, reject) => {
+      // Compartilhada entre a resposta e a requisição: o desfecho é um só, e as
+      // duas pontas emitem erro em fases diferentes da mesma coleta.
+      let finalizado = false;
+
+      const falhar = (err: Error) => {
+        if (finalizado) return;
+        finalizado = true;
+        clearTimeout(temporizadorTotal);
+        reject(
+          err instanceof CollectorError
+            ? err
+            : new CollectorError('rede', `${err.name}: ${err.message} em ${url.hostname}`),
+        );
+      };
+
       const req = transporte.request(
         {
           protocol: url.protocol,
@@ -89,7 +104,6 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
           const pedacos: Buffer[] = [];
           let bytes = 0;
           let truncado = false;
-          let finalizado = false;
 
           const finalizar = () => {
             if (finalizado) return;
@@ -121,11 +135,16 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
           // que cai no meio do corpo resolveria com corpo parcial e
           // `truncado: false` — observação que parece legítima e faz o detector
           // acusar campo sumido sem nada ter mudado na API. A idempotência do
-          // corte é da flag `finalizado`, não daqui. Erro de resposta não
-          // finaliza: quem rejeita é o `req.on('error')`.
+          // corte é da flag `finalizado`, não daqui.
           res.on('close', () => {
             if (truncado) finalizar();
           });
+          // Corpo interrompido é falha, nunca observação parcial. Medido no Node
+          // 22.14: num corte no meio do corpo o `req` emite só 'close' — quem
+          // carrega o ECONNRESET é o `res`. Sem este handler a promise fica
+          // pendurada para sempre, porque `req.destroy()` depois do 'close' do
+          // `req` é no-op e nem o timeout total a resgata.
+          res.on('error', falhar);
         },
       );
 
@@ -137,14 +156,7 @@ export function createSafeFetch(config: SafeFetchConfig): SafeFetch {
         req.destroy(new CollectorError('timeout', `conexão não estabelecida em ${timeoutConexaoMs}ms`));
       });
 
-      req.on('error', (err) => {
-        clearTimeout(temporizadorTotal);
-        reject(
-          err instanceof CollectorError
-            ? err
-            : new CollectorError('rede', `${err.name}: ${err.message} em ${url.hostname}`),
-        );
-      });
+      req.on('error', falhar);
 
       req.end();
     });
