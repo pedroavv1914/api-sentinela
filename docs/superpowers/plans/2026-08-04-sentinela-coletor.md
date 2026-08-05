@@ -503,7 +503,9 @@ git commit -m "feat(net): lookup de DNS que só devolve endereço público"
   - `interface SafeFetchInput { url: string; metodo: 'GET' | 'HEAD'; headers?: Record<string, string> }`
   - `interface SafeFetchResult { statusCode: number; latenciaMs: number; tamanhoBytes: number; headers: Record<string, string>; body: string | null; truncado: boolean }`
   - `interface SafeFetchConfig { lookup: LookupFunction; protocolosPermitidos?: string[]; timeoutConexaoMs?: number; timeoutTotalMs?: number; maxBytes?: number; maxRedirects?: number }`
-  - `const HEADERS_PERSISTIDOS: string[]`
+  - `const HEADERS_PERSISTIDOS: readonly string[]` — o Step 3 escreve `as const`,
+    então o tipo real é tupla readonly de literais, não `string[]`. Consumidor que
+    precise de `.includes(umaStringQualquer)` terá de alargar o tipo no ponto de uso.
 
 > **EMENDA (2026-08-04) — validação de hostname: EM ABERTO, não implementar ainda**
 >
@@ -636,6 +638,38 @@ git commit -m "feat(net): lookup de DNS que só devolve endereço público"
 > sem consultar o classificador. Corrigir exige validar `url.hostname` com
 > `isPublicIp` quando `net.isIP()` já reconhece um IP — mais um teste nesta task.
 > Fora do escopo escrito da Task 4; a Task 6 depende disso (ver nota lá).
+
+> **EMENDA (2026-08-04) — revisão por mutação do teste desta task: aplicado**
+>
+> Seis mutações rodadas contra a suíte da Task 4. Três sobreviveram, ou seja,
+> três asserções passavam por acidente:
+>
+> | mutação | antes | depois |
+> |---|---|---|
+> | `latenciaMs: 0` fixo | sobrevive | morta pela rota `/demora` (80ms) |
+> | `method: 'GET'` sempre | sobrevive | morta pelo `req.method` registrado no servidor |
+> | remover `host: url.host` | sobrevive | **segue viva — ver abaixo** |
+> | remover `lookup: config.lookup` | — | morta pelo teste de Host reescrito |
+> | devolver headers brutos | morta | morta |
+> | `truncado: false` fixo | sobrevive | adiada para a Task 5, que a cobre |
+>
+> `toBeGreaterThanOrEqual(0)` é vacuoso — `Date.now() - inicio` nunca é negativo.
+> E o teste de Host usava `base`, cujo host já é `127.0.0.1`: o Host esperado era
+> o próprio IP, então a propriedade "hostname no `Host`, conexão no IP validado"
+> não era exercida. Passou a usar `http://alvo.exemplo.com:porta` com o lookup
+> fixando `127.0.0.1` — o servidor local só responde se a conexão foi para o IP
+> fixado, então uma asserção prova as duas metades.
+>
+> **Mutação que sobrevive por identidade de comportamento, não por buraco de
+> teste:** remover `host: url.host` dos headers não muda nada observável, porque
+> o Node monta `Host` a partir de `options.hostname` quando `setHost` não é
+> desligado — o valor default é idêntico ao explícito. Nenhum teste de caixa preta
+> consegue distinguir. O header explícito fica como declaração de intenção e como
+> defesa se `setHost` mudar; não há teste a escrever para ele.
+>
+> **Sem cobertura nesta task, por decisão:** `servername` (SNI) exige servidor
+> TLS; `maxBytes`/`truncado`/`timeoutTotalMs` são cobertos pela Task 5;
+> `maxRedirects` é declarado aqui e usado na Task 6.
 
 - [ ] **Step 1: Escrever o teste falhando**
 
